@@ -20,6 +20,23 @@ from unittest.mock import MagicMock, patch, mock_open
 from ads_mcp.tools import search
 
 
+class TestSearchToolRegistration(unittest.IsolatedAsyncioTestCase):
+    """Test cases for the published `search` tool definition."""
+
+    async def test_published_description_includes_hints_and_resources(self):
+        """Tests that clients receive the full generated description.
+
+        The description must not stop at the docstring's `Args:` section, or
+        the hints and the list of valid resources never reach the model.
+        """
+        tools = await search.search_mcp.list_tools()
+        tool = next(t for t in tools if t.name == "search")
+        self.assertIn("### Hints", tool.description)
+        self.assertIn("### Valid resources", tool.description)
+        self.assertIn("campaign", tool.description)
+        self.assertIn("get_resource_metadata", tool.description)
+
+
 class TestSearch(unittest.TestCase):
     """Test cases for the search tool."""
 
@@ -69,6 +86,88 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(results[0]["id"], 1)
         self.assertEqual(results[1]["name"], "C2")
 
+    @patch("ads_mcp.utils.get_googleads_service")
+    @patch("ads_mcp.utils.format_output_row")
+    def test_search_with_int_customer_id(
+        self, mock_format_row, mock_get_service
+    ):
+        """Tests that integer customer_id is sanitized to string of digits."""
+        mock_service = MagicMock()
+        mock_get_service.return_value = mock_service
+
+        mock_batch = MagicMock()
+        mock_batch.results = []
+        mock_batch.field_mask.paths = ["campaign.id"]
+        mock_service.search_stream.return_value = [mock_batch]
+
+        search.search(
+            customer_id=1234567890,
+            fields=["campaign.id"],
+            resource="campaign",
+        )
+
+        mock_service.search_stream.assert_called_once_with(
+            customer_id="1234567890",
+            query="SELECT campaign.id FROM campaign PARAMETERS omit_unselected_resource_names=true",
+        )
+
+    @patch("ads_mcp.utils.get_googleads_service")
+    @patch("ads_mcp.utils.format_output_row")
+    def test_search_with_hyphenated_customer_id(
+        self, mock_format_row, mock_get_service
+    ):
+        """Tests that hyphenated string customer_id is sanitized to string of digits."""
+        mock_service = MagicMock()
+        mock_get_service.return_value = mock_service
+
+        mock_batch = MagicMock()
+        mock_batch.results = []
+        mock_batch.field_mask.paths = ["campaign.id"]
+        mock_service.search_stream.return_value = [mock_batch]
+
+        search.search(
+            customer_id="123-456-7890",
+            fields=["campaign.id"],
+            resource="campaign",
+        )
+
+        mock_get_service.assert_called_once_with(
+            "GoogleAdsService", login_customer_id=None
+        )
+        mock_service.search_stream.assert_called_once_with(
+            customer_id="1234567890",
+            query="SELECT campaign.id FROM campaign PARAMETERS omit_unselected_resource_names=true",
+        )
+
+    @patch("ads_mcp.utils.get_googleads_service")
+    @patch("ads_mcp.utils.format_output_row")
+    def test_search_with_login_customer_id(
+        self, mock_format_row, mock_get_service
+    ):
+        """Tests that search forwards login_customer_id to get_googleads_service."""
+        mock_service = MagicMock()
+        mock_get_service.return_value = mock_service
+
+        mock_batch = MagicMock()
+        mock_batch.results = []
+        mock_batch.field_mask.paths = ["campaign.id"]
+        mock_service.search_stream.return_value = [mock_batch]
+
+        search.search(
+            customer_id="123-456-7890",
+            fields=["campaign.id"],
+            resource="campaign",
+            login_customer_id="999-888-7777",
+        )
+
+        mock_get_service.assert_called_once_with(
+            "GoogleAdsService", login_customer_id="999-888-7777"
+        )
+        mock_service.search_stream.assert_called_once_with(
+            customer_id="1234567890",
+            query="SELECT campaign.id FROM campaign PARAMETERS omit_unselected_resource_names=true",
+        )
+
     def test_search_tool_description(self):
         """Tests that the tool description is generated correctly."""
         # Mocking open as if the file exists
@@ -81,6 +180,7 @@ class TestSearch(unittest.TestCase):
                 description = search._search_tool_description()
                 self.assertIn("resource1: field1, field2", description)
                 self.assertIn("Language Grammar", description)
+                self.assertIn("Hints for historical metrics", description)
 
     def test_search_tool_description_file_not_found(self):
         """Tests that the tool description handles missing file correctly."""
